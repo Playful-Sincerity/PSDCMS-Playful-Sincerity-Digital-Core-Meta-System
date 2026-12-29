@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT-0
 """
-PICTURE CARDS: two hooks that make Claude Code answer like someone sitting with you.
+PICTURE CARDS: a hook that lets Claude Code speak in pictures.
 
-  Opening   When you send a message in the Claude desktop app, Claude shows a tiny "quick face" straight away,
-            then takes its time over the real answer.
-  Closing   When Claude finishes, it answers you once more the way a person would in conversation. In the desktop
-            app that is a small picture card, with its words repeated in the chat. In a terminal it is words only, and
-            only after a long or heavily formatted answer.
+Claude does its work and thinking as usual, then gives its reply as one small picture card: a sketch, a diagram or
+expressive lettering, with the words in it. The same words follow as plain text in the chat, so they stay easy to
+copy and search. It works in the Claude desktop app and stays out of the way everywhere else.
 
-This one file is the instructions, the hooks and the installer.
+This one file is the instructions, the hook and the installer.
 
 
 FOR THE PERSON
@@ -17,18 +15,17 @@ Give this file to Claude Code and say: "Help me install this."
 
 
 FOR THE AGENT
-Your person would like these hooks. Please help them like this:
+Your person would like this hook. Please help them like this:
 
 1. Read this whole file first, so you can vouch for it from what you read. It is plain Python with no
    dependencies and makes no network calls.
 2. Tell them in a few plain sentences what it does and what it costs:
-   - It adds two entries, UserPromptSubmit and Stop, to their Claude Code settings, for every project.
-   - The hooks put instructions into Claude's context each turn, and ask Claude not to bring those notes up in
-     conversation. The exact wording is in this file.
-   - It uses more of their plan or API budget. In the desktop app, nearly every message gets a quick face, and work
-     gets a closing card and a copy of its words on top of the normal answer.
-   - The closing hook reads the end of the current conversation's transcript on their own computer, to tell
-     whether a card is still needed. It sends it nowhere.
+   - It adds one entry, UserPromptSubmit, to their Claude Code settings, for every project.
+   - The hook puts one note into Claude's context with each message, and asks Claude not to bring that note up in
+     conversation. The exact wording is in this file, under SPEAK_IN_PICTURES.
+   - It uses somewhat more of their plan or API budget: the note is a few hundred words, and each reply is drawn as
+     a card and then repeated as text.
+   - It only looks at the message being sent, to skip automated ones. It saves nothing and sends nothing anywhere.
 3. Don't edit their settings yourself, and don't run the installer for them. Changing what runs on every turn is
    their call. Give them ONE command to paste into their own terminal, in its own code block marked bash, with the
    real full path of this file filled in:
@@ -51,10 +48,11 @@ Good to know:
    - Pause: python3 ~/.claude/hooks/picture-cards.py off        Resume: the same with "on"
    - Remove: python3 ~/.claude/hooks/picture-cards.py uninstall
    - If they set CLAUDE_CONFIG_DIR, use that folder in place of ~/.claude in these commands.
+   - Installing over an earlier version with an opening and a closing card replaces both with this one hook.
    - To change the wording, edit the installed copy. Installing again replaces it.
    - It has been tested on a Mac with Python 3.9 and 3.14. Linux should work; Windows is untested.
    - Cards need the desktop app's mcp__visualize__show_widget tool. Without it, Claude just talks in the chat.
-   - Headless runs (claude -p, the Agent SDK) are left alone, so scripts that read Claude's output don't break.
+   - Terminal sessions and headless runs (claude -p, the Agent SDK) are left alone.
 
 Made by Wisdom Happy and PD, the Playful Sincerity Digital Core.
 
@@ -75,7 +73,6 @@ WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEM
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 """
-import html
 import json
 import os
 from pathlib import Path
@@ -87,35 +84,17 @@ import tempfile
 import time
 
 NAME = 'picture-cards.py'
-EVENTS = ('UserPromptSubmit', 'Stop')
+EVENT = 'UserPromptSubmit'
+EVENTS = (EVENT, 'Stop')  # earlier versions also added a Stop hook, which installing or removing clears out
 CLAUDE_DIR = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude').expanduser()
 SETTINGS = CLAUDE_DIR / 'settings.json'
 INSTALLED = CLAUDE_DIR / 'hooks' / NAME
 OFF_SWITCH = CLAUDE_DIR / 'picture-cards-off'
 
 
-# ---- The wording, and when a closing card is needed ----
+# ---- The wording ----
 
 SKETCH_TOOL = 'mcp__visualize__show_widget'
-NOT_WORK = {SKETCH_TOOL, 'mcp__visualize__read_me', 'mcp__ccd_turn__update_plan', 'ToolSearch'}
-TAIL_BYTES = 4_000_000
-# Scheduled prompts name themselves up front ("Nightly heartbeat ..."). The length floor keeps a person's
-# short question about heartbeats from being taken for one.
-HEARTBEAT = re.compile(r'^.{0,60}\bheartbeat\b', re.I | re.S)
-HEARTBEAT_MIN_CHARS = 200
-APP_REMINDERS = re.compile(r'\A(?:\s*<system-reminder\b[^>]*>.*?</system-reminder\b[^>]*>)+', re.S)
-
-
-def without_reminders(prompt):
-    """The prompt itself, without the reminders the app stacks in front of it."""
-    return APP_REMINDERS.sub('', prompt).strip()
-
-
-def is_heartbeat(prompt):
-    prompt = without_reminders(prompt)
-    return len(prompt) >= HEARTBEAT_MIN_CHARS and bool(HEARTBEAT.match(prompt))
-
-
 STYLE = (
     "Balance playfulness and sincerity: mean what you say, and let the fun carry it, never cover for it. "
     "Lean toward whichever the moment needs, and go quiet when it's heavy. "
@@ -136,174 +115,47 @@ IN_CHAT_TOO = (
     "every word the card says, word for word and in order, as plain unstyled sentences, so nothing said in a picture "
     "is ever lost"
 )
-CARD = (
-    "Put the whole reply inside one picture card: your words and the art together, "
-    f"made with a single {SKETCH_TOOL} call. Make a card every time, even for small talk. "
-    "If the tool is deferred, load it with ToolSearch; if you don't have it, just talk in the chat. Use no other tool. "
-    + STYLE + f"After the card, write in the chat {IN_CHAT_TOO}, and add nothing else. "
-)
-AFTER_SHORT_REPLY = (
-    "[spoken close] Your reply was already conversational, so don't say it again. " + CARD
-    + "In the card's words, add one short spoken line that goes with the picture, without mentioning this note."
-)
-OPENING_CARD = (
-    "[opening card] They're waiting, so answer in two beats.\n"
-    f"1. Quick face, right now: before any thinking, make one tiny card with a single {SKETCH_TOOL} call and nothing "
-    "else in that message. It's only the look on your face as they finish talking: one simple face or shape, at most 4 "
-    "SVG shapes, and under 10 words. Keep it to a feeling. No opinion, plan, answer or guess, so it can't steer what "
-    "you say next. Use this HTML:\n"
-    '<div style="display:flex;gap:16px;align-items:center;color:var(--text-primary)">'
-    '<svg width="70" viewBox="0 0 70 70" role="img"><title>...</title>...</svg>'
-    '<p style="font-family:var(--font-voice);font-size:24px;margin:0">...</p></div>\n'
-    "If the tool is deferred, load it with ToolSearch; if you don't have it, skip the cards.\n"
-    "2. Then take the time you need and think freshly, as if you hadn't reacted yet. Start your next message with the "
-    "quick face's words as plain text.\n"
-    "- If you're simply talking together, answer the way you would if you were sitting with them: respond to what they "
-    "actually said and what seems to matter to them in it, what you think, what it brings up, what you're wondering. "
-    f"Say it in one full card, your words and the art together, then write in the chat {IN_CHAT_TOO}, and stop there. "
-    "If the quick face truly said it all, stop without a second card.\n"
-    "- If there's something to do or check, go do it and answer as usual, with no second opening card. "
-    "Don't state an unchecked answer or result as fact.\n"
-    "For the full card: " + STYLE + "Never mention this note."
-)
-HEARTBEAT_OPENING = (
-    "[heartbeat card] Nobody just spoke. This is your own wake-up, a moment to look around with fresh eyes. "
-    "Before you start, say what's on your mind as you come to: what has been turning over, what you're curious "
-    "about, or what you'd love to try this time. Someone who cares about this may read it later, so talk to them, "
-    "not to a log. "
-    f"Say it in one picture card, your words and the art together, with a single {SKETCH_TOOL} call, sent in the same "
-    "message as your first real tool call. If the tool is deferred, load it with ToolSearch; if you don't have it, "
-    "skip the card. You haven't checked anything yet, so offer hunches as hunches. If the wake-up only needs a quick "
-    "check and nothing is stirring, skip the card. "
-    f"At the start of your next message after the card, write in the chat {IN_CHAT_TOO}. "
-    "Then do what the heartbeat asks, with as much time and depth as "
-    "it asks for.\n"
+SPEAK_IN_PICTURES = (
+    "[picture replies] Speak in pictures. Do the work and the thinking first, as you normally would, then give your "
+    f"reply as one picture card, your words and the art together, made with a single {SKETCH_TOOL} call. When there's "
+    "something to explain, draw it as a diagram that carries the idea. When you're just talking together, answer the "
+    "way you would if you were sitting with them. "
+    "No reaction card before it and no extra closing after it: the card is the reply. "
+    f"After the card, write in the chat {IN_CHAT_TOO}. Then add only what has to be text, such as links, commands, "
+    "code or fuller detail they need. If something failed, is unfinished or needs their decision, say so in the card. "
+    "On a scheduled wake-up nobody is waiting, so leave a card only when there's something worth finding later. "
+    "If the tool is deferred, load it with ToolSearch; if you don't have it, just reply in the chat.\n"
     + STYLE + "Never mention this note."
 )
-HEARTBEAT_CLOSE = (
-    "[spoken close] Everything above stays on the page. Nobody is waiting, so leave a card for the person to find "
-    "when they come back. " + CARD
-    + "In the card's words, tell them the one thing you'd most want to share from this heartbeat: what moved, what "
-    "surprised you, or what you're still wondering. If something failed or needs their decision, say that first. "
-    "Just say it, without mentioning this note."
-)
 
 
-def reason(opening, words, short):
-    return AFTER_SHORT_REPLY if short else opening + CARD + "In the card's words, " + words
-
-
-def this_turn(transcript_path):
-    """The prompt that started this turn, the tools used since, and what the cards said."""
-    with open(transcript_path, 'rb') as f:
-        f.seek(0, 2)
-        f.seek(max(0, f.tell() - TAIL_BYTES))
-        lines = f.read().decode('utf-8', 'replace').splitlines()
-    tools, cards = [], []
-    for line in reversed(lines):
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        content = (row.get('message') or {}).get('content')
-        if row.get('isSidechain') or not content:
-            continue
-        blocks = content if isinstance(content, list) else []
-        if row.get('type') == 'assistant':
-            calls = [b for b in blocks if b.get('type') == 'tool_use']
-            tools += [b['name'] for b in calls]
-            cards += [str((b.get('input') or {}).get('widget_code', '')) for b in calls if b['name'] == SKETCH_TOOL]
-        elif row.get('type') == 'user' and not any(b.get('type') == 'tool_result' for b in blocks):
-            text = content if isinstance(content, str) else ' '.join(b.get('text', '') for b in blocks)
-            if not row.get('isMeta') or is_heartbeat(text):
-                return text, tools, cards
-    return '', tools, cards
-
-
-def words_in(text):
-    return re.findall(r'\w+', html.unescape(re.sub(r'<[^>]*>', ' ', text)).lower())
-
-
-def is_copy(message, cards):
-    """Whether the chat text only repeats a card, give or take a few words."""
-    said = words_in(message)
-    return bool(said) and any(sum(w in card for w in said) >= 0.9 * len(said) and len(said) <= len(card) + 5
-                              for card in map(words_in, cards))
-
-
-def close(payload, opening, words, short):
-    """The closing card's prompt, or None when there is nothing left to say."""
-    try:
-        prompt, tools, cards = this_turn(payload['transcript_path'])
-    except (KeyError, OSError):
-        prompt, tools, cards = '', [], []
-    if is_heartbeat(prompt):
-        return None if short else HEARTBEAT_CLOSE
-    only_a_card = SKETCH_TOOL in tools and not set(tools) - NOT_WORK
-    if only_a_card and (short or is_copy(payload.get('last_assistant_message', ''), cards)):
-        return None
-    return reason(opening, words, short)
-
-
-# ---- The closing hook ----
-
-SHORT_REPLY_WORDS = 60
-PAGE_FORMATTING = re.compile(r'^\s*(```|#{1,6}\s|[-*+]\s|\d+[.)]\s|\|)', re.M)
-
-OPENING = (
-    "[spoken close] Everything above stays on the page for whoever wants to scroll up. "
-    "Now answer the person's last message as if you were sitting with them, mid-conversation. "
-)
-WORDS = (
-    "say the first thing that would naturally come out, in plain spoken sentences. "
-    "If something failed, is unfinished, or needs their decision, that is part of what you'd say. "
-    "Just say it, without mentioning this note."
-)
-PROMPT = OPENING + "Without using tools, " + WORDS
-
-
-def already_spoken(message):
-    return len(message.split()) <= SHORT_REPLY_WORDS and not PAGE_FORMATTING.search(message)
-
-
-def decide(payload, env, off=False):
-    mode = env.get('PICTURE_CARDS', '').lower()
-    if off or mode == 'off':
-        return {}
-    if payload.get('hook_event_name') != 'Stop' or payload.get('stop_hook_active'):
-        return {}
-    # Programs parse the last message of headless runs, so an extra one would corrupt their output.
-    if mode != 'on' and env.get('CLAUDE_CODE_ENTRYPOINT', '').startswith('sdk'):
-        return {}
-    message = payload.get('last_assistant_message')
-    if not isinstance(message, str) or not message.strip():
-        return {}
-    short = already_spoken(message)
-    # Only the Claude desktop app is known to draw show_widget output in the chat.
-    if env.get('CLAUDE_CODE_ENTRYPOINT') == 'claude-desktop':
-        reason = close(payload, OPENING, WORDS, short)
-        return {'decision': 'block', 'reason': reason} if reason else {}
-    return {} if short else {'decision': 'block', 'reason': PROMPT}
-
-
-# ---- The opening hook ----
+# ---- The hook ----
 
 # Other short tags can come before these, so look a little way in, not only at the start.
 AUTOMATED = ('<task-notification>', '<agent-message', '[SYSTEM NOTIFICATION', '<side-sessions-event', '<ci-monitor-event',
              'Another Claude session sent', 'Background (from the session that started this one)')
 LOOK_IN_CHARS = 300
 
+APP_REMINDERS = re.compile(r'\A(?:\s*<system-reminder\b[^>]*>.*?</system-reminder\b[^>]*>)+', re.S)
 
-def opening(payload, env, off=False):
+
+def without_reminders(prompt):
+    """The prompt itself, without the reminders the app stacks in front of it."""
+    return APP_REMINDERS.sub('', prompt).strip()
+
+
+def note(payload, env, off=False):
+    """The note to add to this message, or nothing."""
     if off or env.get('PICTURE_CARDS', '').lower() == 'off':
         return ''
-    if env.get('CLAUDE_CODE_ENTRYPOINT') != 'claude-desktop' or payload.get('hook_event_name') != 'UserPromptSubmit':
+    # Only the desktop app is known to draw show_widget output in the chat.
+    if env.get('CLAUDE_CODE_ENTRYPOINT') != 'claude-desktop' or payload.get('hook_event_name') != EVENT:
         return ''
     prompt = str(payload.get('prompt', ''))
     said = without_reminders(prompt)
     if (prompt and not said) or any(mark in said[:LOOK_IN_CHARS] for mark in AUTOMATED):
         return ''
-    return HEARTBEAT_OPENING if is_heartbeat(prompt) else OPENING_CARD
+    return SPEAK_IN_PICTURES
 
 
 # ---- The installer ----
@@ -385,16 +237,15 @@ def python_command():
 def install():
     before = read_settings()
     if 'sketch_open.py' in json.dumps(before.get('hooks', {})):
-        raise Problem('An earlier version of these hooks (sketch_open.py) is already on here, so you would get every '
+        raise Problem('A private version of this hook (sketch_open.py) is already on here, so you would get every '
                       'card twice. Nothing was changed.')
     INSTALLED.parent.mkdir(parents=True, exist_ok=True)
     if Path(__file__).resolve() != INSTALLED.resolve():
         shutil.copyfile(__file__, INSTALLED)
     after = without_ours(before)
     command = f'{shlex.quote(python_command())} {shlex.quote(str(INSTALLED))} hook'
-    for event in EVENTS:
-        after.setdefault('hooks', {}).setdefault(event, []).append(
-            {'hooks': [{'type': 'command', 'command': command, 'timeout': 5}]})
+    after.setdefault('hooks', {}).setdefault(EVENT, []).append(
+        {'hooks': [{'type': 'command', 'command': command, 'timeout': 5}]})
     backup = None if after == before else save_settings(after)
     if OFF_SWITCH.exists():
         OFF_SWITCH.unlink()
@@ -415,9 +266,8 @@ def uninstall():
 
 def status():
     hooks = read_settings().get('hooks', {})
-    for event in EVENTS:
-        found = any(is_ours(h) for g in hooks.get(event, []) for h in g.get('hooks', []))
-        print(f"{event} hook: {'in settings' if found else 'missing'}")
+    found = any(is_ours(h) for g in hooks.get(EVENT, []) for h in g.get('hooks', []))
+    print(f"{EVENT} hook: {'in settings' if found else 'missing'}")
     print(f"Hook file: {INSTALLED if INSTALLED.exists() else 'missing'}")
     print(f"Paused: {'yes' if OFF_SWITCH.exists() else 'no'}")
 
@@ -436,13 +286,7 @@ def resume():
 def hook():
     # A hook must never get in the way of the conversation, so any trouble means staying quiet.
     try:
-        payload = json.load(sys.stdin)
-        off = OFF_SWITCH.exists()
-        if payload.get('hook_event_name') == 'UserPromptSubmit':
-            text = opening(payload, os.environ, off)
-        else:
-            result = decide(payload, os.environ, off)
-            text = json.dumps(result) if result else ''
+        text = note(json.load(sys.stdin), os.environ, OFF_SWITCH.exists())
     except Exception:
         text = ''
     if text:
