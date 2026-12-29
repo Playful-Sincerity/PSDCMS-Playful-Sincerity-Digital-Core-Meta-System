@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT-0
 """
-PICTURE CARDS: a hook that lets Claude Code speak in pictures.
+PICTURE CARDS: two small hooks that let Claude Code speak in pictures.
 
 Claude does its work and thinking as usual, then gives its reply as one small picture card: a sketch, a diagram or
-expressive lettering, with the words in it. The same words follow as plain text in the chat, so they stay easy to
-copy and search. It works in the Claude desktop app and stays out of the way everywhere else.
+expressive lettering, with the words in it. The words are also kept in the card's folded result line, so searching
+your conversations can still find them. It works in the Claude desktop app and stays out of the way everywhere else.
 
-This one file is the instructions, the hook and the installer.
+This one file is the instructions, the hooks and the installer.
 
 
 FOR THE PERSON
@@ -15,17 +15,19 @@ Give this file to Claude Code and say: "Help me install this."
 
 
 FOR THE AGENT
-Your person would like this hook. Please help them like this:
+Your person would like these hooks. Please help them like this:
 
 1. Read this whole file first, so you can vouch for it from what you read. It is plain Python with no
    dependencies and makes no network calls.
 2. Tell them in a few plain sentences what it does and what it costs:
-   - It adds one entry, UserPromptSubmit, to their Claude Code settings, for every project.
-   - The hook puts one note into Claude's context with each message, and asks Claude not to bring that note up in
+   - It adds two entries, UserPromptSubmit and PostToolUse, to their Claude Code settings, for every project.
+   - The first puts one note into Claude's context with each message, and asks Claude not to bring that note up in
      conversation. The exact wording is in this file, under SPEAK_IN_PICTURES.
-   - It uses somewhat more of their plan or API budget: the note is a few hundred words, and each reply is drawn as
-     a card and then repeated as text.
-   - It only looks at the message being sent, to skip automated ones. It saves nothing and sends nothing anywhere.
+   - The second runs only after a picture card is drawn. It adds the card's words to that card's result, which is
+     saved in the conversation's transcript on their computer like any other result.
+   - It uses somewhat more of their plan or API budget: the note is a few hundred words, and drawing a card takes
+     more than plain text.
+   - It only looks at the message being sent, to skip automated ones, and at the card. It sends nothing anywhere.
 3. Don't edit their settings yourself, and don't run the installer for them. Changing what runs on every turn is
    their call. Give them ONE command to paste into their own terminal, in its own code block marked bash, with the
    real full path of this file filled in:
@@ -48,10 +50,11 @@ Good to know:
    - Pause: python3 ~/.claude/hooks/picture-cards.py off        Resume: the same with "on"
    - Remove: python3 ~/.claude/hooks/picture-cards.py uninstall
    - If they set CLAUDE_CONFIG_DIR, use that folder in place of ~/.claude in these commands.
-   - Installing over an earlier version with an opening and a closing card replaces both with this one hook.
+   - Installing over an earlier version with an opening and a closing card replaces them with these.
    - To change the wording, edit the installed copy. Installing again replaces it.
    - It has been tested on a Mac with Python 3.9 and 3.14. Linux should work; Windows is untested.
    - Cards need the desktop app's mcp__visualize__show_widget tool. Without it, Claude just talks in the chat.
+   - If a card's words can't be kept with it, Claude writes them in the chat instead.
    - Terminal sessions and headless runs (claude -p, the Agent SDK) are left alone.
 
 Made by Wisdom Happy and PD, the Playful Sincerity Digital Core.
@@ -73,6 +76,7 @@ WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEM
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 """
+import html
 import json
 import os
 from pathlib import Path
@@ -84,8 +88,9 @@ import tempfile
 import time
 
 NAME = 'picture-cards.py'
-EVENT = 'UserPromptSubmit'
-EVENTS = (EVENT, 'Stop')  # earlier versions also added a Stop hook, which installing or removing clears out
+SKETCH_TOOL = 'mcp__visualize__show_widget'
+WIRING = {'UserPromptSubmit': {}, 'PostToolUse': {'matcher': SKETCH_TOOL}}
+EVENTS = (*WIRING, 'Stop')  # earlier versions also added a Stop hook, which installing or removing clears out
 CLAUDE_DIR = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude').expanduser()
 SETTINGS = CLAUDE_DIR / 'settings.json'
 INSTALLED = CLAUDE_DIR / 'hooks' / NAME
@@ -94,7 +99,6 @@ OFF_SWITCH = CLAUDE_DIR / 'picture-cards-off'
 
 # ---- The wording ----
 
-SKETCH_TOOL = 'mcp__visualize__show_widget'
 STYLE = (
     "Balance playfulness and sincerity: mean what you say, and let the fun carry it, never cover for it. "
     "Lean toward whichever the moment needs, and go quiet when it's heavy. "
@@ -110,10 +114,13 @@ STYLE = (
     "small and muted for an aside, serif --font-voice for feeling, plain sans for facts. "
     "Keep any question for them easy to spot. "
 )
-# The app's conversation search does not look inside cards, so the chat keeps a copy of the words.
 IN_CHAT_TOO = (
     "every word the card says, word for word and in order, as plain unstyled sentences, so nothing said in a picture "
     "is ever lost"
+)
+WORDS_ARE_KEPT = (
+    "The card's words are saved with it, so don't repeat them in the chat. Only if the card's result comes back "
+    f"without a 'Words in this card' line, write in the chat {IN_CHAT_TOO}. After the card, add only "
 )
 SPEAK_IN_PICTURES = (
     "[picture replies] Speak in pictures. Do the work and the thinking first, as you normally would, then give your "
@@ -121,15 +128,16 @@ SPEAK_IN_PICTURES = (
     "something to explain, draw it as a diagram that carries the idea. When you're just talking together, answer the "
     "way you would if you were sitting with them. "
     "No reaction card before it and no extra closing after it: the card is the reply. "
-    f"After the card, write in the chat {IN_CHAT_TOO}. Then add only what has to be text, such as links, commands, "
-    "code or fuller detail they need. If something failed, is unfinished or needs their decision, say so in the card. "
+    + WORDS_ARE_KEPT +
+    "what has to be text, such as links, commands, code or fuller detail they need, and if there's nothing like that, "
+    "stop there. If something failed, is unfinished or needs their decision, say so in the card. "
     "On a scheduled wake-up nobody is waiting, so leave a card only when there's something worth finding later. "
     "If the tool is deferred, load it with ToolSearch; if you don't have it, just reply in the chat.\n"
     + STYLE + "Never mention this note."
 )
 
 
-# ---- The hook ----
+# ---- The hooks ----
 
 # Other short tags can come before these, so look a little way in, not only at the start.
 AUTOMATED = ('<task-notification>', '<agent-message', '[SYSTEM NOTIFICATION', '<side-sessions-event', '<ci-monitor-event',
@@ -144,18 +152,42 @@ def without_reminders(prompt):
     return APP_REMINDERS.sub('', prompt).strip()
 
 
-def note(payload, env, off=False):
+def note(payload, env):
     """The note to add to this message, or nothing."""
-    if off or env.get('PICTURE_CARDS', '').lower() == 'off':
-        return ''
     # Only the desktop app is known to draw show_widget output in the chat.
-    if env.get('CLAUDE_CODE_ENTRYPOINT') != 'claude-desktop' or payload.get('hook_event_name') != EVENT:
+    if env.get('CLAUDE_CODE_ENTRYPOINT') != 'claude-desktop' or payload.get('hook_event_name') != 'UserPromptSubmit':
         return ''
     prompt = str(payload.get('prompt', ''))
     said = without_reminders(prompt)
     if (prompt and not said) or any(mark in said[:LOOK_IN_CHARS] for mark in AUTOMATED):
         return ''
     return SPEAK_IN_PICTURES
+
+
+# The app's conversation search reads tool results but not what a card draws, so the words go in the result.
+LABEL = 'Words in this card: '
+
+
+def words(card):
+    """The card's readable text as one plain line."""
+    card = re.sub(r'<(script|style)\b.*?</\1\s*>', ' ', card, flags=re.S | re.I)
+    card = re.sub(r'</?(p|div|text|title|h\d|li|td|tr|br|svg)\b[^>]*>', ' ', card, flags=re.I)
+    return ' '.join(html.unescape(re.sub(r'<[^>]*>', '', card)).split())
+
+
+def with_words(payload):
+    """The card's result with its words added, or None to leave the result alone."""
+    if payload.get('hook_event_name') != 'PostToolUse' or payload.get('tool_name') != SKETCH_TOOL:
+        return None
+    said = words(str((payload.get('tool_input') or {}).get('widget_code', '')))
+    result = payload.get('tool_response')
+    if isinstance(result, dict):
+        result = result.get('content')
+    if isinstance(result, str):
+        result = [{'type': 'text', 'text': result}]
+    if not said or not isinstance(result, list):
+        return None
+    return result + [{'type': 'text', 'text': LABEL + said}]
 
 
 # ---- The installer ----
@@ -244,8 +276,9 @@ def install():
         shutil.copyfile(__file__, INSTALLED)
     after = without_ours(before)
     command = f'{shlex.quote(python_command())} {shlex.quote(str(INSTALLED))} hook'
-    after.setdefault('hooks', {}).setdefault(EVENT, []).append(
-        {'hooks': [{'type': 'command', 'command': command, 'timeout': 5}]})
+    for event, matcher in WIRING.items():
+        after.setdefault('hooks', {}).setdefault(event, []).append(
+            {**matcher, 'hooks': [{'type': 'command', 'command': command, 'timeout': 5}]})
     backup = None if after == before else save_settings(after)
     if OFF_SWITCH.exists():
         OFF_SWITCH.unlink()
@@ -266,8 +299,9 @@ def uninstall():
 
 def status():
     hooks = read_settings().get('hooks', {})
-    found = any(is_ours(h) for g in hooks.get(EVENT, []) for h in g.get('hooks', []))
-    print(f"{EVENT} hook: {'in settings' if found else 'missing'}")
+    for event in WIRING:
+        found = any(is_ours(h) for g in hooks.get(event, []) for h in g.get('hooks', []))
+        print(f"{event} hook: {'in settings' if found else 'missing'}")
     print(f"Hook file: {INSTALLED if INSTALLED.exists() else 'missing'}")
     print(f"Paused: {'yes' if OFF_SWITCH.exists() else 'no'}")
 
@@ -286,7 +320,13 @@ def resume():
 def hook():
     # A hook must never get in the way of the conversation, so any trouble means staying quiet.
     try:
-        text = note(json.load(sys.stdin), os.environ, OFF_SWITCH.exists())
+        payload = json.load(sys.stdin)
+        if OFF_SWITCH.exists() or os.environ.get('PICTURE_CARDS', '').lower() == 'off':
+            return
+        text = note(payload, os.environ)
+        result = with_words(payload)
+        if result:
+            text = json.dumps({'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'updatedToolOutput': result}})
     except Exception:
         text = ''
     if text:
