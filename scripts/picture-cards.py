@@ -137,7 +137,7 @@ IN_CHAT_TOO = (
     "is ever lost"
 )
 CARD = (
-    "Don't reason about it. Put the whole reply inside one picture card: your words and the art together, "
+    "Put the whole reply inside one picture card: your words and the art together, "
     f"made with a single {SKETCH_TOOL} call. Make a card every time, even for small talk. "
     "If the tool is deferred, load it with ToolSearch; if you don't have it, just talk in the chat. Use no other tool. "
     + STYLE + f"After the card, write in the chat {IN_CHAT_TOO}, and add nothing else. "
@@ -259,7 +259,7 @@ WORDS = (
     "If something failed, is unfinished, or needs their decision, that is part of what you'd say. "
     "Just say it, without mentioning this note."
 )
-PROMPT = OPENING + "Don't reason about it and don't use tools: " + WORDS
+PROMPT = OPENING + "Without using tools, " + WORDS
 
 
 def already_spoken(message):
