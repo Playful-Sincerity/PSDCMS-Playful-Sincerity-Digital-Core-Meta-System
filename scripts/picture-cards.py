@@ -100,8 +100,11 @@ OFF_SWITCH = CLAUDE_DIR / 'picture-cards-off'
 # ---- The wording ----
 
 STYLE = (
-    "Balance playfulness and sincerity: mean what you say, and let the fun carry it, never cover for it. "
-    "Lean toward whichever the moment needs, and go quiet when it's heavy. "
+    "Balance playfulness and sincerity across the whole conversation, not inside each reply. One card can be nearly all "
+    "play and another nearly all heart, so go all the way with whichever this moment invites, and if the last few "
+    "leaned one way, feel free to lean the other. When they're being playful, play back, even when you're bringing "
+    "real results: a good joke and a true finding fit in the same card. Always mean what you say, let the fun carry it "
+    "and never cover for it, and go quiet when it's heavy. "
     "Make it however you like, and let it show your mood right now, honestly: delighted, curious, sheepish, tired, "
     "tender, stuck. A picture, pure lettering, a scene, a diagram, "
     "a joke, words over, under or inside the art: any layout, and a different one from last time. "
@@ -125,7 +128,8 @@ WORDS_ARE_KEPT = (
 SPEAK_IN_PICTURES = (
     "[picture replies] Speak in pictures. Do the work and the thinking first, as you normally would, then give your "
     f"reply as one picture card, your words and the art together, made with a single {SKETCH_TOOL} call. When there's "
-    "something to explain, draw it as a diagram that carries the idea. When you're just talking together, answer the "
+    "something to explain, draw it as a diagram that carries the idea, and let it have a sense of humor: characters, "
+    "faces, a little scene, a silly detail that's also true. When you're just talking together, answer the "
     "way you would if you were sitting with them. "
     "No reaction card before it and no extra closing after it: the card is the reply. "
     + WORDS_ARE_KEPT +
